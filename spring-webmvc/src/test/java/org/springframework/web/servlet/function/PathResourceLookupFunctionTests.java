@@ -17,11 +17,16 @@
 package org.springframework.web.servlet.function;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -36,6 +41,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Arjen Poutsma
  */
 class PathResourceLookupFunctionTests {
+
+	@TempDir
+	Path tempDir;
+
 
 	@Test
 	void normal() throws Exception {
@@ -126,6 +135,65 @@ class PathResourceLookupFunctionTests {
 		ServerRequest request = initRequest("GET", "/resources/" + requestPath);
 
 		assertThat(function.apply(request)).isEmpty();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"ĮĮįsecret%2Etxt",
+			"sub/../%25C4%25AE%25C4%25AE%25C4%25AFsecret%25252Etxt",
+			"sub/%2e%2e/%25C4%25AE%25C4%25AE%25C4%25AFsecret%25252Etxt"
+	})
+	void fileSystemResourceLocationWithTraversalRevealedByDecodingNonAsciiCharacters(String path) throws Exception {
+		// U+012E and U+012F must not be truncated to '.' and '/' while decoding
+		// the path for the location, after it has passed validation.
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", initFileSystemLocation());
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isNotPresent();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"ŗEB-INF/secret.tx%74",
+			"ōETA-INF/secret.tx%74",
+			"ŗEB-INF/secret%2Etxt"
+	})
+	void fileSystemResourceLocationWithProtectedDirectoryRevealedByDecodingNonAsciiCharacters(String path)
+			throws Exception {
+
+		// U+0157 and U+014D must not be truncated to 'W' and 'M' while decoding
+		// the path for the location, after it has passed validation.
+		Resource location = initFileSystemLocation();
+		Path staticDir = this.tempDir.resolve("static");
+		Files.write(Files.createDirectories(staticDir.resolve("WEB-INF")).resolve("secret.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		Files.write(Files.createDirectories(staticDir.resolve("META-INF")).resolve("secret.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isNotPresent();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"%20śpřìńġ.txt",
+			"%20%C5%9Bp%C5%99%C3%AC%C5%84%C4%A1.txt"
+	})
+	void fileSystemResourceLocationWithEncodedNonAsciiFilename(String path) throws Exception {
+		Resource location = initFileSystemLocation();
+		Files.write(this.tempDir.resolve("static/ śpřìńġ.txt"), "file".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isPresent();
+		assertThat(result.get().getFile()).isEqualTo(this.tempDir.resolve("static/ śpřìńġ.txt").toFile());
+	}
+
+	private Resource initFileSystemLocation() throws IOException {
+		Path location = Files.createDirectories(this.tempDir.resolve("static"));
+		Files.write(this.tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		return new FileSystemResource(location.toString() + "/");
 	}
 
 	private static Resource fileSystemLocation() throws Exception {
